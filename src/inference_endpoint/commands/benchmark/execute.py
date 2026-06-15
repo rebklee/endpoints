@@ -990,19 +990,22 @@ def finalize_benchmark(ctx: BenchmarkContext, bench: BenchmarkResult) -> None:
         logger.error("Failed to write run_metadata.json: %s", e)
 
 
+def _ns_to_ms(val: float | int | None) -> float | None:
+    return float(val) / 1e6 if val is not None else None
+
+
+def _metric_stat(metric: dict[str, Any], key: str) -> float | None:
+    return _ns_to_ms(metric.get(key)) if metric else None
+
+
+def _metric_pct(metric: dict[str, Any], p: str) -> float | None:
+    return _ns_to_ms((metric.get("percentiles") or {}).get(p)) if metric else None
+
+
 def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[str, Any]:
     """Build and return the run metadata dict."""
     load_pattern = ctx.config.settings.load_pattern
     concurrency = load_pattern.target_concurrency
-
-    def _ns_to_ms(val: float | int | None) -> float | None:
-        return float(val) / 1e6 if val is not None else None
-
-    def _stat(metric: dict[str, Any], key: str) -> float | None:
-        return _ns_to_ms(metric.get(key)) if metric else None
-
-    def _pct(metric: dict[str, Any], p: str) -> float | None:
-        return _ns_to_ms((metric.get("percentiles") or {}).get(p)) if metric else None
 
     ttft: dict[str, Any] = {}
     tpot: dict[str, Any] = {}
@@ -1027,9 +1030,9 @@ def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[st
                 measured_total_output_tokens = int(total_tokens)
         if concurrency is not None and concurrency > 0 and system_tps is not None:
             tps_per_user = system_tps / concurrency
-        ttft = report.ttft or {}
-        tpot = report.tpot or {}
-        latency = report.latency or {}
+        ttft = report.ttft
+        tpot = report.tpot
+        latency = report.latency
 
     metadata: dict[str, Any] = {
         "run_date": datetime.now(UTC).isoformat(),
@@ -1044,7 +1047,7 @@ def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[st
         "concurrency": concurrency,
         "system_tps": system_tps,
         "tps_per_user": tps_per_user,
-        "ttft": _pct(
+        "ttft": _metric_pct(
             ttft, "99.0"
         ),  # data-dictionary top-level alias for measured_latency_ttft_p99
         "qps": qps,
@@ -1054,30 +1057,30 @@ def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[st
         "measured_total_requests": measured_total_requests,
         "link_config": None,
         "link_logs": None,
-        "measured_latency_ttft_min": _stat(ttft, "min"),
-        "measured_latency_ttft_average": _stat(ttft, "avg"),
-        "measured_latency_ttft_p50": _pct(ttft, "50.0"),
-        "measured_latency_ttft_p90": _pct(ttft, "90.0"),
-        "measured_latency_ttft_p95": _pct(ttft, "95.0"),
-        "measured_latency_ttft_p99": _pct(ttft, "99.0"),
-        "measured_latency_ttft_p999": _pct(ttft, "99.9"),
-        "measured_latency_ttft_max": _stat(ttft, "max"),
-        "measured_latency_tpot_min": _stat(tpot, "min"),
-        "measured_latency_tpot_average": _stat(tpot, "avg"),
-        "measured_latency_tpot_p50": _pct(tpot, "50.0"),
-        "measured_latency_tpot_p90": _pct(tpot, "90.0"),
-        "measured_latency_tpot_p95": _pct(tpot, "95.0"),
-        "measured_latency_tpot_p99": _pct(tpot, "99.0"),
-        "measured_latency_tpot_p999": _pct(tpot, "99.9"),
-        "measured_latency_tpot_max": _stat(tpot, "max"),
-        "measured_latency_request_min": _stat(latency, "min"),
-        "measured_latency_request_average": _stat(latency, "avg"),
-        "measured_latency_request_p50": _pct(latency, "50.0"),
-        "measured_latency_request_p90": _pct(latency, "90.0"),
-        "measured_latency_request_p95": _pct(latency, "95.0"),
-        "measured_latency_request_p99": _pct(latency, "99.0"),
-        "measured_latency_request_p999": _pct(latency, "99.9"),
-        "measured_latency_request_max": _stat(latency, "max"),
+        "measured_latency_ttft_min": _metric_stat(ttft, "min"),
+        "measured_latency_ttft_average": _metric_stat(ttft, "avg"),
+        "measured_latency_ttft_p50": _metric_pct(ttft, "50.0"),
+        "measured_latency_ttft_p90": _metric_pct(ttft, "90.0"),
+        "measured_latency_ttft_p95": _metric_pct(ttft, "95.0"),
+        "measured_latency_ttft_p99": _metric_pct(ttft, "99.0"),
+        "measured_latency_ttft_p999": _metric_pct(ttft, "99.9"),
+        "measured_latency_ttft_max": _metric_stat(ttft, "max"),
+        "measured_latency_tpot_min": _metric_stat(tpot, "min"),
+        "measured_latency_tpot_average": _metric_stat(tpot, "avg"),
+        "measured_latency_tpot_p50": _metric_pct(tpot, "50.0"),
+        "measured_latency_tpot_p90": _metric_pct(tpot, "90.0"),
+        "measured_latency_tpot_p95": _metric_pct(tpot, "95.0"),
+        "measured_latency_tpot_p99": _metric_pct(tpot, "99.0"),
+        "measured_latency_tpot_p999": _metric_pct(tpot, "99.9"),
+        "measured_latency_tpot_max": _metric_stat(tpot, "max"),
+        "measured_latency_request_min": _metric_stat(latency, "min"),
+        "measured_latency_request_average": _metric_stat(latency, "avg"),
+        "measured_latency_request_p50": _metric_pct(latency, "50.0"),
+        "measured_latency_request_p90": _metric_pct(latency, "90.0"),
+        "measured_latency_request_p95": _metric_pct(latency, "95.0"),
+        "measured_latency_request_p99": _metric_pct(latency, "99.0"),
+        "measured_latency_request_p999": _metric_pct(latency, "99.9"),
+        "measured_latency_request_max": _metric_stat(latency, "max"),
     }
 
     return metadata

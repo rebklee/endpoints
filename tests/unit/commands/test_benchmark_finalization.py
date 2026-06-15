@@ -27,6 +27,9 @@ from inference_endpoint.commands.benchmark.execute import (
     BenchmarkResult,
     ResponseCollector,
     _build_run_metadata,
+    _metric_pct,
+    _metric_stat,
+    _ns_to_ms,
     finalize_benchmark,
 )
 from inference_endpoint.config.schema import OfflineBenchmarkConfig, TestMode
@@ -299,3 +302,42 @@ class TestBuildRunMetadata:
         # Will raise ValueError if the string is not a valid ISO datetime.
         parsed = datetime.fromisoformat(metadata["run_date"])
         assert parsed.tzinfo is not None
+
+
+@pytest.mark.unit
+class TestQpsCrossFileConsistency:
+    def test_both_files_agree_on_qps_zero_when_report_qps_returns_none(
+        self, tmp_path: Path
+    ) -> None:
+        """results.json and run_metadata.json must both carry qps=0.0 when report.qps() is None."""
+        ctx = _make_ctx(tmp_path)
+        report = _make_populated_report()
+        report.qps.return_value = None
+        bench = _make_bench(tmp_path, report=report)
+
+        finalize_benchmark(ctx, bench)
+
+        results = json.loads((tmp_path / "results.json").read_text())
+        metadata = json.loads((tmp_path / "run_metadata.json").read_text())
+
+        assert results["results"]["qps"] == 0.0
+        assert metadata["qps"] == 0.0
+
+
+@pytest.mark.unit
+class TestMetricHelpers:
+    def test_ns_to_ms_converts(self) -> None:
+        assert _ns_to_ms(1_000_000) == pytest.approx(1.0)
+        assert _ns_to_ms(0) == pytest.approx(0.0)
+        assert _ns_to_ms(None) is None
+
+    def test_metric_stat_returns_none_on_empty_dict(self) -> None:
+        assert _metric_stat({}, "min") is None
+
+    def test_metric_pct_returns_none_on_missing_key(self) -> None:
+        assert _metric_pct({"percentiles": {"50.0": 500_000_000}}, "99.0") is None
+
+    def test_metric_pct_converts_correctly(self) -> None:
+        assert _metric_pct(
+            {"percentiles": {"99.0": 990_000_000}}, "99.0"
+        ) == pytest.approx(990.0)
