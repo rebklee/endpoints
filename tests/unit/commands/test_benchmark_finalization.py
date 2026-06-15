@@ -95,9 +95,9 @@ def _make_populated_report() -> MagicMock:
     report = MagicMock()
     report.tps.return_value = 200.0
     report.qps.return_value = 20.0
-    report.n_samples_completed = 100
+    report.n_samples_completed = 95
     report.n_samples_issued = 100
-    report.n_samples_failed = 0
+    report.n_samples_failed = 5
     report.duration_ns = 10_000_000_000
     report.output_sequence_lengths = {"total": 2000}
     report.ttft = dict(_SERIES_DICT)
@@ -132,7 +132,8 @@ class TestRunMetadataWritten:
         metadata_path = tmp_path / "run_metadata.json"
         assert metadata_path.exists()
         data = json.loads(metadata_path.read_text())
-        assert data["qps"] is None
+        # qps comes from the session-timing fallback (0 issued / 1 s = 0.0), not None
+        assert data["qps"] == 0.0
         assert data["system_tps"] is None
 
     @pytest.mark.unit
@@ -146,14 +147,9 @@ class TestRunMetadataWritten:
         results_path = tmp_path / "results.json"
         metadata_path = tmp_path / "run_metadata.json"
 
-        call_count = 0
-        real_write_json_atomic = __import__(
-            "inference_endpoint.utils", fromlist=["write_json_atomic"]
-        ).write_json_atomic
+        from inference_endpoint.utils import write_json_atomic as real_write_json_atomic
 
         def selective_write_json_atomic(path, payload):
-            nonlocal call_count
-            call_count += 1
             if path == metadata_path:
                 raise OSError("disk full")
             return real_write_json_atomic(path, payload)
@@ -177,7 +173,7 @@ class TestBuildRunMetadata:
         ctx = MagicMock()
         ctx.config.settings.load_pattern.target_concurrency = None
 
-        metadata = _build_run_metadata(ctx, _make_populated_report())
+        metadata = _build_run_metadata(ctx, _make_populated_report(), qps=20.0)
 
         for field, expected_ms in [
             ("measured_latency_ttft_p50", 500.0),
@@ -202,12 +198,27 @@ class TestBuildRunMetadata:
 
         assert metadata["ttft"] == pytest.approx(990.0)
 
+    def test_scalar_fields_populated_from_report(self) -> None:
+        """measured_run_duration, measured_total_output_tokens, and measured_total_requests
+        must carry the values derived from the report, not None."""
+        ctx = MagicMock()
+        ctx.config.settings.load_pattern.target_concurrency = None
+
+        metadata = _build_run_metadata(ctx, _make_populated_report(), qps=20.0)
+
+        # duration_ns=10_000_000_000 → 10.0 s
+        assert metadata["measured_run_duration"] == pytest.approx(10.0)
+        # output_sequence_lengths={"total": 2000} → 2000
+        assert metadata["measured_total_output_tokens"] == 2000
+        # n_samples_issued=100 (not n_samples_completed=95)
+        assert metadata["measured_total_requests"] == 100
+
     def test_none_fields_when_no_report(self) -> None:
         """All measured fields must be None when report is None."""
         ctx = MagicMock()
         ctx.config.settings.load_pattern.target_concurrency = None
 
-        metadata = _build_run_metadata(ctx, None)
+        metadata = _build_run_metadata(ctx, None, qps=None)
 
         assert metadata["qps"] is None
         assert metadata["system_tps"] is None
@@ -221,7 +232,7 @@ class TestBuildRunMetadata:
         ctx = MagicMock()
         ctx.config.settings.load_pattern.target_concurrency = None
 
-        metadata = _build_run_metadata(ctx, None)
+        metadata = _build_run_metadata(ctx, None, qps=None)
 
         for field in (
             "disaggregated",
@@ -246,7 +257,7 @@ class TestBuildRunMetadata:
         report = _make_populated_report()
         report.tps.return_value = 200.0
 
-        metadata = _build_run_metadata(ctx, report)
+        metadata = _build_run_metadata(ctx, report, qps=20.0)
 
         assert metadata["tps_per_user"] == pytest.approx(20.0)
 
@@ -254,21 +265,30 @@ class TestBuildRunMetadata:
         ctx = MagicMock()
         ctx.config.settings.load_pattern.target_concurrency = None
 
-        metadata = _build_run_metadata(ctx, _make_populated_report())
+        metadata = _build_run_metadata(ctx, _make_populated_report(), qps=20.0)
 
         assert metadata["tps_per_user"] is None
 
-    def test_qps_is_zero_when_report_qps_returns_none(self) -> None:
-        """qps must be 0.0 (not null) when report exists but duration is degenerate."""
+    def test_tps_per_user_none_when_system_tps_is_none(self) -> None:
+        """tps_per_user must be None when system_tps is None, even if concurrency is set."""
+        ctx = MagicMock()
+        ctx.config.settings.load_pattern.target_concurrency = 10
+
+        report = _make_populated_report()
+        report.tps.return_value = None
+
+        metadata = _build_run_metadata(ctx, report, qps=20.0)
+
+        assert metadata["tps_per_user"] is None
+
+    def test_qps_passed_through_from_caller(self) -> None:
+        """qps in metadata is exactly the value finalize_benchmark computed — no re-derivation."""
         ctx = MagicMock()
         ctx.config.settings.load_pattern.target_concurrency = None
 
-        report = _make_populated_report()
-        report.qps.return_value = None
+        metadata = _build_run_metadata(ctx, _make_populated_report(), qps=42.5)
 
-        metadata = _build_run_metadata(ctx, report)
-
-        assert metadata["qps"] == 0.0
+        assert metadata["qps"] == pytest.approx(42.5)
 
     def test_integer_string_percentile_keys_return_none(self) -> None:
         """Integer-string keys ("99", "50") must not resolve — documents registry key format."""
@@ -285,7 +305,7 @@ class TestBuildRunMetadata:
         report.tpot = {}
         report.latency = {}
 
-        metadata = _build_run_metadata(ctx, report)
+        metadata = _build_run_metadata(ctx, report, qps=20.0)
 
         assert metadata["measured_latency_ttft_p50"] is None
         assert metadata["measured_latency_ttft_p99"] is None
@@ -297,7 +317,7 @@ class TestBuildRunMetadata:
         ctx = MagicMock()
         ctx.config.settings.load_pattern.target_concurrency = None
 
-        metadata = _build_run_metadata(ctx, None)
+        metadata = _build_run_metadata(ctx, None, qps=None)
 
         # Will raise ValueError if the string is not a valid ISO datetime.
         parsed = datetime.fromisoformat(metadata["run_date"])
@@ -320,6 +340,31 @@ class TestQpsCrossFileConsistency:
         results = json.loads((tmp_path / "results.json").read_text())
         metadata = json.loads((tmp_path / "run_metadata.json").read_text())
 
+        assert results["results"]["qps"] == 0.0
+        assert metadata["qps"] == 0.0
+
+    def test_both_files_agree_on_qps_when_duration_ns_is_none(
+        self, tmp_path: Path
+    ) -> None:
+        """Both files must carry the same qps when report.duration_ns is None (degenerate run).
+
+        When duration_ns is None, finalize_benchmark falls to the SessionResult fallback
+        and computes qps from session timing. run_metadata.json must use that same value,
+        not re-derive it from report.qps() which returns None in this case.
+        """
+        ctx = _make_ctx(tmp_path)
+        report = _make_populated_report()
+        report.duration_ns = None
+        report.qps.return_value = None
+        bench = _make_bench(tmp_path, report=report)
+
+        finalize_benchmark(ctx, bench)
+
+        results = json.loads((tmp_path / "results.json").read_text())
+        metadata = json.loads((tmp_path / "run_metadata.json").read_text())
+
+        # The session window is 1 s (end - start = 1e9 ns) and phase_results=[] so
+        # total_issued=0; both files must carry 0.0, not diverge.
         assert results["results"]["qps"] == 0.0
         assert metadata["qps"] == 0.0
 

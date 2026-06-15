@@ -981,7 +981,7 @@ def finalize_benchmark(ctx: BenchmarkContext, bench: BenchmarkResult) -> None:
 
     try:
         metadata_path = ctx.report_dir / "run_metadata.json"
-        run_metadata = _build_run_metadata(ctx, report)
+        run_metadata = _build_run_metadata(ctx, report, qps=qps)
         write_json_atomic(
             metadata_path, json.dumps(run_metadata, indent=2).encode("utf-8")
         )
@@ -1002,7 +1002,9 @@ def _metric_pct(metric: dict[str, Any], p: str) -> float | None:
     return _ns_to_ms((metric.get("percentiles") or {}).get(p)) if metric else None
 
 
-def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[str, Any]:
+def _build_run_metadata(
+    ctx: BenchmarkContext, report: Report | None, *, qps: float | None
+) -> dict[str, Any]:
     """Build and return the run metadata dict."""
     load_pattern = ctx.config.settings.load_pattern
     concurrency = load_pattern.target_concurrency
@@ -1012,18 +1014,18 @@ def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[st
     latency: dict[str, Any] = {}
     system_tps: float | None = None
     tps_per_user: float | None = None
-    qps: float | None = None
     measured_total_output_tokens: int | None = None
     measured_run_duration: float | None = None
     measured_total_requests: int | None = None
 
     if report is not None:
         system_tps = report.tps()
-        qps = report.qps() or 0.0
-        measured_total_requests = report.n_samples_completed
+        # n_samples_issued (not n_samples_completed) matches results.json["total"],
+        # which also counts all dispatched requests including in-flight failures.
+        measured_total_requests = report.n_samples_issued
         if report.duration_ns is not None:
             measured_run_duration = report.duration_ns / 1e9
-        osl = report.output_sequence_lengths or {}
+        osl = report.output_sequence_lengths
         if osl:
             total_tokens = osl.get("total")
             if total_tokens is not None:
