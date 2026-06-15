@@ -1044,7 +1044,9 @@ def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[st
         "concurrency": concurrency,
         "system_tps": system_tps,
         "tps_per_user": tps_per_user,
-        "ttft": _pct(ttft, "99.0"),
+        "ttft": _pct(
+            ttft, "99.0"
+        ),  # data-dictionary top-level alias for measured_latency_ttft_p99
         "qps": qps,
         "tps_utilization": None,
         "measured_total_output_tokens": measured_total_output_tokens,
