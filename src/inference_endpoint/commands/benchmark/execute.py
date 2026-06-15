@@ -96,6 +96,7 @@ from inference_endpoint.load_generator.session import (
     SessionResult,
 )
 from inference_endpoint.metrics.report import Report
+from inference_endpoint.utils import write_json_atomic
 
 transformers_logging.set_verbosity_error()
 
@@ -973,8 +974,7 @@ def finalize_benchmark(ctx: BenchmarkContext, bench: BenchmarkResult) -> None:
             results["errors"] = collector.errors
 
         results_path = ctx.report_dir / "results.json"
-        with open(results_path, "w") as f:
-            json.dump(results, f, indent=2)
+        write_json_atomic(results_path, json.dumps(results, indent=2).encode("utf-8"))
         logger.info(f"Saved: {results_path}")
     except Exception as e:
         logger.error(f"Save failed: {e}")
@@ -982,8 +982,9 @@ def finalize_benchmark(ctx: BenchmarkContext, bench: BenchmarkResult) -> None:
     try:
         metadata_path = ctx.report_dir / "run_metadata.json"
         run_metadata = _build_run_metadata(ctx, report)
-        with open(metadata_path, "w") as f:
-            json.dump(run_metadata, f, indent=2)
+        write_json_atomic(
+            metadata_path, json.dumps(run_metadata, indent=2).encode("utf-8")
+        )
         logger.info("Run metadata written to %s", metadata_path)
     except Exception as e:
         logger.error("Failed to write run_metadata.json: %s", e)
@@ -1015,7 +1016,7 @@ def _build_run_metadata(ctx: BenchmarkContext, report: Report | None) -> dict[st
 
     if report is not None:
         system_tps = report.tps()
-        qps = report.qps()
+        qps = report.qps() or 0.0
         measured_total_requests = report.n_samples_completed
         if report.duration_ns is not None:
             measured_run_duration = report.duration_ns / 1e9

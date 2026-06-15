@@ -143,14 +143,22 @@ class TestRunMetadataWritten:
         results_path = tmp_path / "results.json"
         metadata_path = tmp_path / "run_metadata.json"
 
-        real_open = open
+        call_count = 0
+        real_write_json_atomic = __import__(
+            "inference_endpoint.utils", fromlist=["write_json_atomic"]
+        ).write_json_atomic
 
-        def selective_open(path, *args, **kwargs):
-            if str(path) == str(metadata_path):
+        def selective_write_json_atomic(path, payload):
+            nonlocal call_count
+            call_count += 1
+            if path == metadata_path:
                 raise OSError("disk full")
-            return real_open(path, *args, **kwargs)
+            return real_write_json_atomic(path, payload)
 
-        with patch("builtins.open", side_effect=selective_open):
+        with patch(
+            "inference_endpoint.commands.benchmark.execute.write_json_atomic",
+            side_effect=selective_write_json_atomic,
+        ):
             finalize_benchmark(ctx, bench)
 
         assert results_path.exists()
@@ -246,6 +254,18 @@ class TestBuildRunMetadata:
         metadata = _build_run_metadata(ctx, _make_populated_report())
 
         assert metadata["tps_per_user"] is None
+
+    def test_qps_is_zero_when_report_qps_returns_none(self) -> None:
+        """qps must be 0.0 (not null) when report exists but duration is degenerate."""
+        ctx = MagicMock()
+        ctx.config.settings.load_pattern.target_concurrency = None
+
+        report = _make_populated_report()
+        report.qps.return_value = None
+
+        metadata = _build_run_metadata(ctx, report)
+
+        assert metadata["qps"] == 0.0
 
     def test_integer_string_percentile_keys_return_none(self) -> None:
         """Integer-string keys ("99", "50") must not resolve — documents registry key format."""
